@@ -1,0 +1,85 @@
+name: FuryBiss Feeds Mirror (Iraq Bypass)
+
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fetch Telegram channels (today's pages)
+        run: |
+          python3 - <<'PY'
+          import os, re, time, urllib.request
+
+          CHANNELS = ["FuryBiss93", "live_7_feeds"]
+          MAX_PAGES = 4
+          OUT_DIR = "mirror_out"
+          os.makedirs(OUT_DIR, exist_ok=True)
+
+          def fetch_page(url):
+              req = urllib.request.Request(url, headers={
+                  "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+                  "Cache-Control": "no-cache",
+              })
+              with urllib.request.urlopen(req, timeout=15) as r:
+                  return r.read().decode("utf-8", "ignore")
+
+          for ch in CHANNELS:
+              seen_ids = set()
+              ordered_blocks = []
+              before = None
+              for page in range(MAX_PAGES):
+                  url = f"https://t.me/s/{ch}" + (f"?before={before}" if before else f"?nocache={int(time.time())}")
+                  try:
+                      html = fetch_page(url)
+                  except Exception as e:
+                      print(f"[{ch}] page {page} error: {e}")
+                      break
+                  parts = html.split("tgme_widget_message_wrap")[1:]
+                  if not parts:
+                      break
+                  oldest = None
+                  for raw in parts:
+                      m = re.search(r'data-post="[^/"]+/(\d+)"', raw, re.IGNORECASE)
+                      pid = int(m.group(1)) if m else None
+                      if pid is not None:
+                          if oldest is None or pid < oldest:
+                              oldest = pid
+                          if pid in seen_ids:
+                              continue
+                          seen_ids.add(pid)
+                      ordered_blocks.append((pid or 0, "tgme_widget_message_wrap" + raw))
+                  if oldest is None or oldest == before:
+                      break
+                  before = oldest
+
+              if not ordered_blocks:
+                  print(f"[{ch}] no messages fetched, skipping")
+                  continue
+
+              ordered_blocks.sort(key=lambda x: x[0])
+              combined = "<!DOCTYPE html><html><head><meta charset='utf-8'></head><body>\n" + "\n".join(b for _, b in ordered_blocks) + "\n</body></html>"
+              out_path = os.path.join(OUT_DIR, f"{ch}.html")
+              with open(out_path, "w", encoding="utf-8") as f:
+                  f.write(combined)
+              print(f"[{ch}] saved {len(ordered_blocks)} posts -> {out_path} ({len(combined):,} bytes)")
+          PY
+
+      - name: Publish single-commit orphan branch (feeds-mirror)
+        run: |
+          cd mirror_out
+          git init -b feeds-mirror
+          git config user.name "FuryBiss Mirror Bot"
+          git config user.email "bot@furybiss.local"
+          git add -A
+          git commit -m "Update feeds mirror $(date -u +'%Y-%m-%d %H:%M UTC')"
+          git remote add origin "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git push --force origin feeds-mirror
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
